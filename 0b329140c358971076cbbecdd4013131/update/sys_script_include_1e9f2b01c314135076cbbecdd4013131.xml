@@ -183,7 +183,6 @@ CoreEngine.prototype = {
 
         try {
             var finalHtml = this.buildHtml(template, record);
-
             var fileName = this.getFileName(template, record);
 
             // 1. Create generated document attachment on source record
@@ -523,7 +522,7 @@ CoreEngine.prototype = {
         if (qErr) {
             throw 'invalid condition: ' + qErr;
         }
-
+		// Store sys_ids, not gr itself: gr is one reusable cursor, so loadRecordsByIds reloads a distinct record per row. In while (gr.next()), gr is a single cursor that keeps moving — each .next() just repositions the same object onto the next row. It doesn't create a new record.
         while (gr.next()) {
             records.push(gr.getUniqueValue());
         }
@@ -979,13 +978,13 @@ CoreEngine.prototype = {
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2026-10-31 15:40:34</sys_created_on>
         <sys_id>1e9f2b01c314135076cbbecdd4013131</sys_id>
-        <sys_mod_count>29</sys_mod_count>
+        <sys_mod_count>30</sys_mod_count>
         <sys_name>CoreEngine</sys_name>
         <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
         <sys_policy>read</sys_policy>
         <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
         <sys_update_name>sys_script_include_1e9f2b01c314135076cbbecdd4013131</sys_update_name>
         <sys_updated_by>admin</sys_updated_by>
-        <sys_updated_on>2026-11-23 09:01:35</sys_updated_on>
+        <sys_updated_on>2026-11-29 08:47:14</sys_updated_on>
     </sys_script_include>
 </record_update>
