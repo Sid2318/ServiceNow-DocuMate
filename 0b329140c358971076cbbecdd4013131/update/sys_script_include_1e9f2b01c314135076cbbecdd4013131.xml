@@ -163,23 +163,6 @@ CoreEngine.prototype = {
      * Generate final document.
      */
     generateDocument: function(template, record) {
-        var cutoff = new GlideDateTime();
-        cutoff.addSeconds(-120); // 2 minutes ago (UTC)
-
-        // skip if a successful document already exists for this template + record
-        var dup = new GlideRecord('x_2162040_documate_instance');
-        dup.addQuery('template', template.getUniqueValue());
-        dup.addQuery('record_sys_id', record.getUniqueValue());
-        dup.addQuery('status', 'success');
-        dup.addQuery('sys_created_on', '>', cutoff.getValue());
-        dup.setLimit(1);
-        dup.query();
-        if (dup.hasNext()) {
-            return {
-                status: 'skipped',
-                error: 'Document already generated.'
-            };
-        }
 
         try {
             var finalHtml = this.buildHtml(template, record);
@@ -978,13 +961,13 @@ CoreEngine.prototype = {
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2026-10-31 15:40:34</sys_created_on>
         <sys_id>1e9f2b01c314135076cbbecdd4013131</sys_id>
-        <sys_mod_count>30</sys_mod_count>
+        <sys_mod_count>32</sys_mod_count>
         <sys_name>CoreEngine</sys_name>
         <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
         <sys_policy>read</sys_policy>
         <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
         <sys_update_name>sys_script_include_1e9f2b01c314135076cbbecdd4013131</sys_update_name>
         <sys_updated_by>admin</sys_updated_by>
-        <sys_updated_on>2026-11-29 08:47:14</sys_updated_on>
+        <sys_updated_on>2026-11-30 03:33:51</sys_updated_on>
     </sys_script_include>
 </record_update>
