@@ -46,14 +46,32 @@ TemplateFlow.prototype = {
         }
 
         var fieldUtil = new x_2162040_documate.fieldMappingUtils();
-        fieldUtil.tempRetrive(template);
+        var summary = fieldUtil.tempRetrive(template);
 
         template.setValue('state', 'mapping');
         template.update();
 
+        var f = summary.fields;
+        var s = summary.subs;
+
+        var message = 'Fields synced - added ' + f.added.length + ', kept ' + f.kept.length + '. ' +
+            'Sub templates - added ' + s.added.length + ', kept ' + s.kept.length + '. ';
+
+        if (f.orphaned.length) {
+            message += f.orphaned.length + ' field token(s) no longer in the template (removed): ' +
+                f.orphaned.join(', ') + '. ';
+        }
+
+        if (s.orphaned.length) {
+            message += s.orphaned.length + ' sub template(s) no longer referenced (removed): ' +
+                s.orphaned.join(', ') + '. ';
+        }
+
+        message += 'Template moved to Mapping.';
+
         return {
             success: true,
-            message: 'Fields and sub templates retrieved successfully. Template moved to Mapping.'
+            message: message
         };
     },
 
@@ -65,6 +83,16 @@ TemplateFlow.prototype = {
             errors.push('Script for Condition is required when Evaluate Condition Using Script is checked.');
         }
 
+        // Current tokens still present in the HTML. Safety net so Validate never
+        // counts a mapping whose ${token} was removed from the template, even if
+        // Retrieve Fields was not re-run after the edit.
+        var fieldUtil = new x_2162040_documate.fieldMappingUtils();
+        var htmlTokens = {};
+        var tokenList = fieldUtil.extractFieldTokens(template.getValue('html_template'));
+        for (var ti = 0; ti < tokenList.length; ti++) {
+            htmlTokens[tokenList[ti]] = true;
+        }
+
         // Validate main template field mappings
         var fm = new GlideRecord('x_2162040_documate_field_mapping');
         fm.addQuery('template', template.getUniqueValue());
@@ -74,6 +102,10 @@ TemplateFlow.prototype = {
         var fmcnt = 0;
 
         while (fm.next()) {
+            if (!htmlTokens[fm.getValue('name')]) {
+                continue;
+            }
+
             var usesScript = fm.getValue('evaluate_value_using_script') == '1' ||
                 fm.getValue('evaluate_value_using_script') == 'true';
 
@@ -121,14 +153,47 @@ TemplateFlow.prototype = {
                     invalidEmailCount++;
                 }
 
-                var hasTo = !gs.nil(email.getValue('to_users')) ||
-                    !gs.nil(email.getValue('to_groups')) ||
-                    !gs.nil(email.getValue('to_other_recipients')) ||
-                    email.getValue('evaluate_to_recipients_using_script') == '1' ||
-                    email.getValue('evaluate_to_recipients_using_script') == 'true';
+                // Recipient scripts: when "Evaluate <To/Cc/Bcc> Using Script" is checked,
+                // the script REPLACES the static recipient fields, so it must contain code
+                // (comment-only scripts, such as the default help text, do not count).
+                var toUsesScript = this._isChecked(email.getValue('evaluate_to_using_script'));
+
+                var hasTo;
+
+                if (toUsesScript) {
+                    hasTo = this._hasScriptCode(email.getValue('script_for_to'));
+                } else {
+                    hasTo = !gs.nil(email.getValue('to_users')) ||
+                        !gs.nil(email.getValue('to_groups')) ||
+                        !gs.nil(email.getValue('to_other_recipients'));
+                }
 
                 if (!hasTo) {
-                    errors.push('Email Template "' + email.getValue('name') + '" requires at least one To recipient source.');
+                    errors.push('Email Template "' + email.getValue('name') + '" requires at least one To recipient source' +
+                        (toUsesScript ? ' (Evaluate To Using Script is checked, but Script for To has no code).' : '.'));
+                }
+
+                var recipientTypes = ['cc', 'bcc'];
+
+                for (var rt = 0; rt < recipientTypes.length; rt++) {
+                    var rType = recipientTypes[rt];
+
+                    if (this._isChecked(email.getValue('evaluate_' + rType + '_using_script')) &&
+                        !this._hasScriptCode(email.getValue('script_for_' + rType))) {
+                        errors.push('Email Template "' + email.getValue('name') + '": Evaluate ' +
+                            rType.charAt(0).toUpperCase() + rType.slice(1) +
+                            ' Using Script is checked, but Script for ' +
+                            rType.charAt(0).toUpperCase() + rType.slice(1) + ' has no code.');
+                    }
+                }
+
+                // Safety net: only count mappings whose token is still in the
+                // email subject/body, so removed tokens can't block validation.
+                var emailTokens = {};
+                var emailTokenList = fieldUtil.extractFieldTokens(
+                    (email.getValue('mail_subject') || '') + '\n' + (email.getValue('mail_body') || ''));
+                for (var eti = 0; eti < emailTokenList.length; eti++) {
+                    emailTokens[emailTokenList[eti]] = true;
                 }
 
                 var efm = new GlideRecord('x_2162040_documate_field_mapping');
@@ -137,6 +202,10 @@ TemplateFlow.prototype = {
                 efm.query();
 
                 while (efm.next()) {
+                    if (!emailTokens[efm.getValue('name')]) {
+                        continue;
+                    }
+
                     var emailUsesScript = efm.getValue('evaluate_value_using_script') == '1' ||
                         efm.getValue('evaluate_value_using_script') == 'true';
 
@@ -272,19 +341,39 @@ TemplateFlow.prototype = {
         };
     },
 
+    _isChecked: function(value) {
+        return value == '1' || value == 'true' || value === true;
+    },
+
+    /*
+     * True when the script has at least one line of code
+     * (empty scripts and comment-only scripts return false).
+     */
+    _hasScriptCode: function(script) {
+        if (gs.nil(script)) {
+            return false;
+        }
+
+        var code = script.toString()
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/^\s*\/\/.*$/gm, '');
+
+        return code.trim() !== '';
+    },
+
     type: 'TemplateFlow'
 };]]></script>
         <sys_class_name>sys_script_include</sys_class_name>
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2026-11-05 14:41:51</sys_created_on>
         <sys_id>38715576c3d4571076cbbecdd40131f4</sys_id>
-        <sys_mod_count>15</sys_mod_count>
+        <sys_mod_count>22</sys_mod_count>
         <sys_name>TemplateFlow</sys_name>
         <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
         <sys_policy>read</sys_policy>
         <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
         <sys_update_name>sys_script_include_38715576c3d4571076cbbecdd40131f4</sys_update_name>
-        <sys_updated_by>admin</sys_updated_by>
-        <sys_updated_on>2026-11-20 03:07:42</sys_updated_on>
+        <sys_updated_by>ai.reader</sys_updated_by>
+        <sys_updated_on>2026-12-07 05:24:11</sys_updated_on>
     </sys_script_include>
 </record_update>

@@ -14,29 +14,176 @@ fieldMappingUtils.prototype = {
     initialize: function() {},
 
     tempRetrive: function(current) {
-        //delete previous
-        this.deletePrevious(current);
 
         //extract new fields
         var html = current.getValue('html_template');
         var fields = this.extractFieldTokens(html);
         var subtemp = this.extractSubTempTokens(html);
 
-        //create mapping
-        this.createFieldMappings(current, fields, 'template');
-        this.createSubTemplates(current, subtemp);
+        //create only new mappings, keep existing
+        var fieldSummary = this.newCreatedFieldMappings(current, fields, 'template');
+        var subSummary = this.newCreatedSubTemplates(current, subtemp);
+
+        return {
+            fields: fieldSummary,
+            subs: subSummary
+        };
     },
 
     subtempRetrive: function(current) {
-        //delete previous
-        this.deletePreviousSubtempFields(current);
 
         //extract new fields
         var html = current.getValue('html_template');
         var fields = this.extractFieldTokens(html);
 
-        //create mapping
-        this.createFieldMappings(current, fields, 'sub_template');
+        //create only new mappings, keep existing
+        return {
+            fields: this.newCreatedFieldMappings(current, fields, 'sub_template')
+        };
+    },
+
+    newCreatedFieldMappings: function(parent, fields, context) {
+        var parentSysId = parent.getUniqueValue();
+        var tempTable = parent.getValue('table');
+
+        // Existing mapping names for this context + parent
+        var existing = {};
+        var ex = new GlideRecord('x_2162040_documate_field_mapping');
+        ex.addQuery('mapping_context', context);
+        if (context == 'sub_template') {
+            ex.addQuery('sub_template', parentSysId);
+        } else if (context == 'email_template') {
+            ex.addQuery('email_template', parentSysId);
+        } else {
+            ex.addQuery('template', parentSysId);
+        }
+        ex.query();
+        while (ex.next()) {
+            existing[ex.getValue('name')] = true;
+        }
+
+        var added = [];
+        var kept = [];
+        var tokenSet = {};
+
+        for (var i = 0; i < fields.length; i++) {
+            var token = fields[i];
+            tokenSet[token] = true;
+
+            if (existing[token]) {
+                kept.push(token);
+                continue;
+            }
+
+            var fm = new GlideRecord('x_2162040_documate_field_mapping');
+            fm.initialize();
+
+            fm.setValue('name', token);
+            fm.setValue('table', tempTable);
+            fm.setValue('mapping_context', context);
+            if (context == 'sub_template') {
+                fm.setValue('sub_template', parentSysId);
+                fm.setValue('template', parent.getValue('template'));
+            } else if (context == 'email_template') {
+                fm.setValue('email_template', parentSysId);
+                fm.setValue('template', parent.getValue('template'));
+            } else {
+                fm.setValue('template', parentSysId);
+            }
+
+            fm.insert();
+
+            added.push(token);
+            existing[token] = true; // guard against duplicate tokens in the list
+        }
+
+        // Orphaned = existing mappings whose token is no longer in the HTML.
+        // Delete them so the mapping list stays in sync with the template and
+        // Validate is not blocked by stale, now-removed tokens.
+        var orphaned = [];
+        var del = new GlideRecord('x_2162040_documate_field_mapping');
+        del.addQuery('mapping_context', context);
+        if (context == 'sub_template') {
+            del.addQuery('sub_template', parentSysId);
+        } else if (context == 'email_template') {
+            del.addQuery('email_template', parentSysId);
+        } else {
+            del.addQuery('template', parentSysId);
+        }
+        del.query();
+        while (del.next()) {
+            if (!tokenSet[del.getValue('name')]) {
+                orphaned.push(del.getValue('name'));
+                del.deleteRecord();
+            }
+        }
+
+        // gs.info('DocuMate: Field mappings (' + context + ') - added ' + added.length +', kept ' + kept.length + ', orphaned ' + orphaned.length);
+
+        return {
+            added: added,
+            kept: kept,
+            orphaned: orphaned
+        };
+    },
+
+    newCreatedSubTemplates: function(template, sections) {
+        var templateSysId = template.getUniqueValue();
+
+        var existing = {};
+        var ex = new GlideRecord('x_2162040_documate_sub_template');
+        ex.addQuery('template', templateSysId);
+        ex.query();
+        while (ex.next()) {
+            existing[ex.getValue('template_reference_field')] = true;
+        }
+
+        var added = [];
+        var kept = [];
+        var sectionSet = {};
+
+        for (var i = 0; i < sections.length; i++) {
+            var sectionName = sections[i];
+            sectionSet[sectionName] = true;
+
+            if (existing[sectionName]) {
+                kept.push(sectionName);
+                continue;
+            }
+
+            var st = new GlideRecord('x_2162040_documate_sub_template');
+            st.initialize();
+
+            st.setValue('template', templateSysId);
+            st.setValue('template_reference_field', sectionName);
+            st.setValue('empty_message', "No Data");
+
+            st.insert();
+
+            added.push(sectionName);
+            existing[sectionName] = true;
+        }
+
+        // Orphaned = sub templates whose $${section} is no longer in the HTML.
+        // Delete the sub template and all its configuration (its field mappings)
+        // so removed sections do not linger or block validation.
+        var orphaned = [];
+        var delSt = new GlideRecord('x_2162040_documate_sub_template');
+        delSt.addQuery('template', templateSysId);
+        delSt.query();
+        while (delSt.next()) {
+            if (!sectionSet[delSt.getValue('template_reference_field')]) {
+                orphaned.push(delSt.getValue('template_reference_field'));
+                this.deletePreviousSubtempFields(delSt);
+                delSt.deleteRecord();
+            }
+        }
+
+        return {
+            added: added,
+            kept: kept,
+            orphaned: orphaned
+        };
     },
 
     deletePreviousSubtempFields: function(current) {
@@ -119,7 +266,6 @@ fieldMappingUtils.prototype = {
     },
 
     emailRetrive: function(template) {
-        this.deleteEmailMappings(template);
 
         var text = '';
         text += template.getValue('mail_subject') || '';
@@ -127,9 +273,13 @@ fieldMappingUtils.prototype = {
         text += template.getValue('mail_body') || '';
 
         var fields = this.extractFieldTokens(text);
-        this.createFieldMappings(template, fields, 'email_template');
+        var summary = this.newCreatedFieldMappings(template, fields, 'email_template');
 
-        gs.info('DocuMate: Created email field mappings count: ' + fields.length);
+        // gs.info('DocuMate: Email field mappings - added ' + summary.added.length +', kept ' + summary.kept.length + ', orphaned ' + summary.orphaned.length);
+
+        return {
+            fields: summary
+        };
     },
 
     deleteEmailMappings: function(current) {
@@ -195,13 +345,13 @@ fieldMappingUtils.prototype = {
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2026-10-30 18:53:01</sys_created_on>
         <sys_id>35c88774c35c5f1076cbbecdd4013105</sys_id>
-        <sys_mod_count>8</sys_mod_count>
+        <sys_mod_count>13</sys_mod_count>
         <sys_name>fieldMappingUtils</sys_name>
         <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
         <sys_policy>read</sys_policy>
         <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
         <sys_update_name>sys_script_include_35c88774c35c5f1076cbbecdd4013105</sys_update_name>
-        <sys_updated_by>admin</sys_updated_by>
-        <sys_updated_on>2026-11-20 02:43:32</sys_updated_on>
+        <sys_updated_by>ai.reader</sys_updated_by>
+        <sys_updated_on>2026-12-07 05:24:10</sys_updated_on>
     </sys_script_include>
 </record_update>
