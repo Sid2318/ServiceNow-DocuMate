@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>package_private</access>
+        <active>true</active>
+        <api_name>x_2162040_documate.llmClient</api_name>
+        <caller_access/>
+        <client_callable>true</client_callable>
+        <description>Calls the configured LLM (OpenRouter) to generate HTML templates for DocuMate.</description>
+        <mobile_callable>false</mobile_callable>
+        <name>llmClient</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var llmClient = Class.create();
+llmClient.prototype = Object.extendsObject(global.AbstractAjaxProcessor, {
+
+    PROPERTY: 'llm_api_key',
+
+    // Client-callable entry point (GlideAjax from the generate modal)
+    ajaxGenerate: function() {
+        var userPrompt = this.getParameter('sysparm_prompt');
+        var context = this.getParameter('sysparm_context');
+        return JSON.stringify(this.generate(userPrompt, context));
+    },
+
+    // Core: send the prompt to the configured LLM and return cleaned HTML.
+    generate: function(userPrompt, context) {
+        try {
+            if (!userPrompt || !userPrompt.trim()) {
+                return { success: false, error: 'Please describe what you want before generating.' };
+            }
+
+            var cfgRaw = gs.getProperty(this.PROPERTY);
+            if (!cfgRaw) {
+                return { success: false, error: 'LLM configuration property "' + this.PROPERTY + '" is empty.' };
+            }
+
+            var cfg;
+            try {
+                cfg = JSON.parse(cfgRaw);
+            } catch (e) {
+                return { success: false, error: 'LLM configuration property is not valid JSON.' };
+            }
+
+            if (!cfg.api_key || !cfg.endpoint || !cfg.model) {
+                return { success: false, error: 'LLM configuration must contain api_key, endpoint and model.' };
+            }
+
+            var body = {
+                model: cfg.model,
+                messages: [
+                    { role: 'system', content: this._systemPrompt(context) },
+                    { role: 'user', content: userPrompt }
+                ],
+                temperature: 0.4
+            };
+
+            var request = new sn_ws.RESTMessageV2();
+            request.setEndpoint(cfg.endpoint);
+            request.setHttpMethod('POST');
+            request.setRequestHeader('Authorization', 'Bearer ' + cfg.api_key);
+            request.setRequestHeader('Content-Type', 'application/json');
+            request.setRequestHeader('HTTP-Referer', gs.getProperty('glide.servlet.uri', 'https://servicenow.com'));
+            request.setRequestHeader('X-Title', 'DocuMate');
+            request.setRequestBody(JSON.stringify(body));
+            request.setHttpTimeout(45000);
+
+            var response = request.execute();
+            var code = response.getStatusCode();
+            var text = response.getBody();
+
+            if (code != 200) {
+                return { success: false, error: 'LLM API returned HTTP ' + code + '.', detail: this._trim(text, 600) };
+            }
+
+            var parsed;
+            try {
+                parsed = JSON.parse(text);
+            } catch (e) {
+                return { success: false, error: 'Could not parse the LLM response.', detail: this._trim(text, 600) };
+            }
+
+            var content = (parsed && parsed.choices && parsed.choices[0] && parsed.choices[0].message)
+                ? parsed.choices[0].message.content : '';
+
+            if (!content) {
+                return { success: false, error: 'The LLM returned no content.', detail: this._trim(text, 600) };
+            }
+
+            return { success: true, html: this._clean(content) };
+
+        } catch (ex) {
+            return { success: false, error: 'Exception: ' + ex.toString() };
+        }
+    },
+
+    _systemPrompt: function(context) {
+        var target = 'an HTML document template';
+        if (context == 'email') {
+            target = 'an HTML email body';
+        } else if (context == 'sub_template') {
+            target = 'an HTML sub-template body (the repeating section of a larger document)';
+        }
+
+        return 'You generate ' + target + ' for the ServiceNow "DocuMate" document-generation application.\n' +
+            'Follow these rules strictly:\n' +
+            '1. Output ONLY raw HTML. No markdown, no code fences, no explanations, and no <html>, <head> or <body> wrapper tags.\n' +
+            '2. To insert a value from the source record, use a token of the form ${field_name} (a single dollar sign and curly braces).\n' +
+            '3. To mark a repeating sub-section, use a token of the form $${section_name} (a double dollar sign).\n' +
+            '4. Choose clear, snake_case token names based on what the user asks for.\n' +
+            '5. Use inline CSS via style attributes only. Never use <script>, <iframe>, or external resources.\n' +
+            '6. Produce clean, professional, well-structured markup.';
+    },
+
+    _clean: function(s) {
+        s = String(s).trim();
+        s = s.replace(/^```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '').trim();
+        s = s.replace(/<script[\s\S]*?<\/script>/gi, '');
+        return s;
+    },
+
+    _trim: function(s, n) {
+        s = String(s || '');
+        return s.length > n ? s.substr(0, n) + '...' : s;
+    },
+
+    type: 'llmClient'
+});
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>ai.reader</sys_created_by>
+        <sys_created_on>2026-12-07 07:58:31</sys_created_on>
+        <sys_id>e0d8e405c309979076cbbecdd401318c</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>llmClient</sys_name>
+        <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
+        <sys_update_name>sys_script_include_e0d8e405c309979076cbbecdd401318c</sys_update_name>
+        <sys_updated_by>ai.reader</sys_updated_by>
+        <sys_updated_on>2026-12-07 07:58:31</sys_updated_on>
+    </sys_script_include>
+</record_update>
