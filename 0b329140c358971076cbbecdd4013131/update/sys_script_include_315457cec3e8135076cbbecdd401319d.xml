@@ -1,0 +1,710 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>package_private</access>
+        <active>true</active>
+        <api_name>x_2162040_documate.emailUtils</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description/>
+        <mobile_callable>false</mobile_callable>
+        <name>emailUtils</name>
+        <sandbox_callable>false</sandbox_callable>
+        <script><![CDATA[var emailUtils = Class.create();
+emailUtils.prototype = {
+    initialize: function() {
+        this.EVENT_NAME = 'x_2162040_documate.send_document';
+    },
+
+    /*
+     * Called from CoreEngine after document is generated and instance is created.
+     *
+     * Flow:
+     * - Load DocuMate instance
+     * - (Attachment is already copied to the instance by CoreEngine)
+     * - For each Email Template:
+     *      Resolve subject/body/recipients
+     *      Queue event
+     * - Update instance email_status and email_log
+     */
+    sendEmailsForTemplate: function(template, record, attachmentSysId, instanceSysId) {
+        var result = {
+            queued: 0,
+            skipped: 0,
+            failed: 0,
+            status: 'none',
+            log: ''
+        };
+
+        var logLines = [];
+        logLines.push('DocuMate email processing started.');
+        logLines.push('Time: ' + new GlideDateTime().getDisplayValue());
+        logLines.push('Template: ' + template.getDisplayValue());
+        logLines.push('Source table: ' + record.getTableName());
+        logLines.push('Source record: ' + record.getDisplayValue());
+        logLines.push('Attachment sys_id: ' + (attachmentSysId || ''));
+        logLines.push('Instance sys_id: ' + (instanceSysId || ''));
+        logLines.push('');
+
+        if (!this.isTrue(template.getValue('send_email'))) {
+            result.status = 'none';
+            logLines.push('Send Email is false. No email processing performed.');
+            result.log = logLines.join('\n');
+            this.updateInstanceEmailInfo(instanceSysId, result.status, result.log);
+            return result;
+        }
+
+        var instance = new GlideRecord('x_2162040_documate_instance');
+        if (!instanceSysId || !instance.get(instanceSysId)) {
+            result.failed = 1;
+            result.status = 'failed';
+            logLines.push('Failed: DocuMate instance not found.');
+            result.log = logLines.join('\n');
+            return result;
+        }
+
+        var emailTemplate = new GlideRecord('x_2162040_documate_email');
+        emailTemplate.addQuery('template', template.getUniqueValue());
+        emailTemplate.query();
+
+        var emailTemplateCount = 0;
+
+        while (emailTemplate.next()) {
+            emailTemplateCount++;
+
+            try {
+                var one = this.sendOneEmail(emailTemplate, template, record, attachmentSysId, instance);
+
+                if (one.status == 'queued') {
+                    result.queued++;
+                } else if (one.status == 'skipped') {
+                    result.skipped++;
+                } else {
+                    result.failed++;
+                }
+
+                logLines.push('Email Template: ' + emailTemplate.getDisplayValue());
+                logLines.push('Status: ' + one.status);
+                logLines.push('Subject: ' + (one.subject || ''));
+                logLines.push('To: ' + (one.to || []).join(', '));
+                logLines.push('Cc: ' + (one.cc || []).join(', '));
+                logLines.push('Bcc: ' + (one.bcc || []).join(', '));
+
+                if (one.message) {
+                    logLines.push('Message: ' + one.message);
+                }
+
+                if (one.errors && one.errors.length) {
+                    logLines.push('Recipient script error: ' + one.errors.join(' | '));
+                }
+
+                if (one.error) {
+                    logLines.push('Error: ' + one.error);
+                }
+
+                logLines.push('');
+
+            } catch (ex) {
+                result.failed++;
+
+                logLines.push('Email Template: ' + emailTemplate.getDisplayValue());
+                logLines.push('Status: failed');
+                logLines.push('Error: ' + ex.toString());
+                logLines.push('');
+
+                gs.error(
+                    'DocuMate email failed for email template ' +
+                    emailTemplate.getUniqueValue() +
+                    ': ' +
+                    ex.toString()
+                );
+            }
+        }
+
+        if (emailTemplateCount === 0) {
+            result.skipped++;
+            logLines.push('No email templates found for this DocuMate template.');
+            logLines.push('');
+        }
+
+        result.status = this.calculateEmailStatus(result.queued, result.skipped, result.failed);
+
+        logLines.push('Summary:');
+        logLines.push('Queued: ' + result.queued);
+        logLines.push('Skipped: ' + result.skipped);
+        logLines.push('Failed: ' + result.failed);
+        logLines.push('Email Status: ' + result.status);
+
+        result.log = logLines.join('\n');
+
+        this.updateInstanceEmailInfo(instanceSysId, result.status, result.log);
+
+        return result;
+    },
+
+    /*
+     * Resolve one email template and queue event.
+     */
+    sendOneEmail: function(emailTemplate, parentTemplate, record, attachmentSysId, instance) {
+        var subject = emailTemplate.getValue('mail_subject') || '';
+        var body = emailTemplate.getValue('mail_body') || '';
+
+        subject = this.decodeHTML(subject);
+        body = this.decodeHTML(body);
+
+        subject = this.replaceEmailFieldMappings(emailTemplate, subject, record, parentTemplate, false);
+        body = this.replaceEmailFieldMappings(emailTemplate, body, record, parentTemplate, true);
+
+        // Errors raised by "Evaluate ... Using Script" recipient scripts are collected here
+        // and written to the email log on the DocuMate Instance.
+        this.recipientErrors = [];
+
+        var to = this.getRecipients(emailTemplate, 'to', record, parentTemplate);
+        var cc = this.getRecipients(emailTemplate, 'cc', record, parentTemplate);
+        var bcc = this.getRecipients(emailTemplate, 'bcc', record, parentTemplate);
+        var recipientErrors = this.recipientErrors.slice();
+
+        // To wins over Cc/Bcc, Cc wins over Bcc.
+        cc = this.removeAddresses(cc, to);
+        bcc = this.removeAddresses(bcc, to);
+        bcc = this.removeAddresses(bcc, cc);
+
+        if (to.length === 0) {
+            return {
+                status: 'skipped',
+                message: 'No To recipients.',
+                subject: subject,
+                to: to,
+                cc: cc,
+                bcc: bcc,
+                errors: recipientErrors
+            };
+        }
+
+        var props = {
+            subject: subject,
+            body: body,
+            to: to,
+            cc: cc,
+            bcc: bcc
+        };
+
+        gs.eventQueue(
+            this.EVENT_NAME,
+            instance,
+            to.join(','),
+            JSON.stringify(props)
+        );
+
+        return {
+            status: 'queued',
+            message: 'Email event queued: ' + this.EVENT_NAME,
+            subject: subject,
+            to: to,
+            cc: cc,
+            bcc: bcc,
+            errors: recipientErrors
+        };
+    },
+
+    /*
+     * Update email status/log on DocuMate instance.
+     */
+    updateInstanceEmailInfo: function(instanceSysId, status, log) {
+        if (!instanceSysId) {
+            return;
+        }
+
+        var inst = new GlideRecord('x_2162040_documate_instance');
+        if (!inst.get(instanceSysId)) {
+            return;
+        }
+
+        inst.setValue('email_status', status || 'none');
+        inst.setValue('email_log', this.truncate(log || '', 7900));
+
+        inst.update();
+    },
+
+    calculateEmailStatus: function(queued, skipped, failed) {
+        queued = parseInt(queued, 10) || 0;
+        skipped = parseInt(skipped, 10) || 0;
+        failed = parseInt(failed, 10) || 0;
+
+        if (queued > 0 && skipped === 0 && failed === 0) {
+            return 'queued';
+        }
+
+        if (queued === 0 && skipped > 0 && failed === 0) {
+            return 'skipped';
+        }
+
+        if (queued === 0 && failed > 0) {
+            return 'failed';
+        }
+
+        if (queued > 0 && (skipped > 0 || failed > 0)) {
+            return 'partial';
+        }
+
+        return 'none';
+    },
+
+    /*
+     * Replace ${field} placeholders in email subject/body.
+     *
+     * escapeValues:
+     * - false for subject
+     * - true for body
+     */
+    replaceEmailFieldMappings: function(emailTemplate, text, record, parentTemplate, escapeValues) {
+        var fm = new GlideRecord('x_2162040_documate_field_mapping');
+        fm.addQuery('mapping_context', 'email_template');
+        fm.addQuery('email_template', emailTemplate.getUniqueValue());
+        fm.query();
+
+        while (fm.next()) {
+            var name = fm.getValue('name');
+
+            if (!name) {
+                continue;
+            }
+
+            var value = this.getMappingValue(fm, record, null, emailTemplate, '');
+
+            if (escapeValues) {
+                value = this.escapeHTML(value);
+            }
+
+            text = text.split('${' + name + '}').join(value);
+        }
+
+        return text;
+    },
+
+    /*
+     * Field mapping value resolver.
+     */
+    getMappingValue: function(mapping, currentRecord, parentRecord, contextRecord, rowNumber) {
+        if (this.isTrue(mapping.getValue('evaluate_value_using_script'))) {
+            return this.evaluateMappingScript(mapping, currentRecord, parentRecord, contextRecord, rowNumber);
+        }
+
+        return this.getFieldMappingValue(mapping, currentRecord);
+    },
+
+    /*
+     * GlideScopedEvaluator does NOT throw when a script errors: it logs the error and
+     * leaves the variables untouched. So we start "result" as null and treat a null
+     * result as a failure and point the user to the system log for the exact text.
+     */
+    scriptErrorDetail: function(sysId, since) {
+        // The platform error text lives in the System Log (global table), which a scoped app
+        // cannot read without a cross-scope privilege, so we point the user to it instead.
+        return 'script raised an error or did not set "result" - see System Log for "' + sysId + '"';
+    },
+
+
+    /*
+     * Visible mapping error text inserted into the document instead of a blank.
+     */
+    mappingError: function(mapping, reason) {
+        var msg = '[Please check the Mapping "' + (mapping.getValue('name') || '') + '"]';
+        gs.error('DocuMate ' + msg + ' Reason: ' + reason);
+        return msg;
+    },
+
+    /*
+     * Direct field lookup with validation.
+     */
+    getFieldMappingValue: function(mapping, currentRecord) {
+        var fieldName = mapping.getValue('field');
+
+        if (!fieldName) {
+            return this.mappingError(mapping, 'no field selected');
+        }
+        if (!currentRecord) {
+            return this.mappingError(mapping, 'no record available');
+        }
+
+        var valid = currentRecord.isValidField(fieldName);
+        if (!valid && fieldName.indexOf('.') > -1) {
+            valid = currentRecord.getElement(fieldName) !== null;
+        }
+        if (!valid) {
+            return this.mappingError(mapping, 'field "' + fieldName + '" not found on table ' + currentRecord.getTableName());
+        }
+
+        return currentRecord.getDisplayValue(fieldName);
+    },
+
+    /*
+     * Evaluate script-based field mappings.
+     */
+    evaluateMappingScript: function(mapping, currentRecord, parentRecord, contextRecord, rowNumber) {
+        try {
+            if (!mapping.getValue('script_value')) {
+                return this.mappingError(mapping, 'script is empty');
+            }
+
+            var evaluator = new GlideScopedEvaluator();
+
+            evaluator.putVariable('current', currentRecord);
+            evaluator.putVariable('parent', parentRecord);
+            evaluator.putVariable('context', contextRecord);
+            evaluator.putVariable('emailTemplateRecord', contextRecord);
+            evaluator.putVariable('result', null);
+            var startedAt = new GlideDateTime().getValue();
+
+            evaluator.evaluateScript(mapping, 'script_value');
+
+            var result = evaluator.getVariable('result');
+
+            if (result === null || result === undefined) {
+                return this.mappingError(mapping, 'script error: ' + this.scriptErrorDetail(mapping.getUniqueValue(), startedAt));
+            }
+
+            return result.toString();
+
+        } catch (ex) {
+            gs.error(
+                'DocuMate email field mapping script failed for mapping ' +
+                mapping.getUniqueValue() +
+                ': ' +
+                ex.toString()
+            );
+
+            return this.mappingError(mapping, 'script error: ' + ex.toString());
+        }
+    },
+
+    /*
+     * type = to / cc / bcc
+     *
+     * If "Evaluate <type> Using Script" is checked on the Email Template,
+     * the recipients come ONLY from the script (script_for_<type>) and the
+     * <type> Users / Groups / Other Recipients fields are ignored.
+     * Otherwise the static fields are used.
+     */
+    getRecipients: function(emailTemplate, type, record, parentTemplate) {
+        if (this.isTrue(emailTemplate.getValue('evaluate_' + type + '_using_script'))) {
+            return this.evaluateRecipientScript(emailTemplate, type, record, parentTemplate);
+        }
+
+        var emails = [];
+
+        emails = emails.concat(this.getUserEmails(emailTemplate.getValue(type + '_users')));
+        emails = emails.concat(this.getGroupEmails(emailTemplate.getValue(type + '_groups')));
+        emails = emails.concat(this.getOtherEmails(emailTemplate.getValue(type + '_other_recipients')));
+
+        return this.uniqueEmails(emails);
+    },
+
+    /*
+     * Evaluate script_for_to / script_for_cc / script_for_bcc.
+     *
+     * Variables available to the script:
+     * - current       = source record
+     * - template      = DocuMate Template record
+     * - emailTemplate = this DocuMate Email Template record
+     * - result        = array or comma-separated string of recipients
+     *                   (email addresses, sys_user sys_ids, sys_user_group sys_ids)
+     */
+    evaluateRecipientScript: function(emailTemplate, type, record, parentTemplate) {
+        var fieldName = 'script_for_' + type;
+
+        try {
+            if (!emailTemplate.getValue(fieldName)) {
+                this.addRecipientError(type, 'script is empty.');
+                return [];
+            }
+
+            var evaluator = new GlideScopedEvaluator();
+
+            evaluator.putVariable('current', record);
+            evaluator.putVariable('template', parentTemplate);
+            evaluator.putVariable('emailTemplate', emailTemplate);
+            evaluator.putVariable('result', []);
+
+            evaluator.evaluateScript(emailTemplate, fieldName);
+
+            return this.normalizeRecipients(evaluator.getVariable('result'));
+
+        } catch (ex) {
+            gs.error(
+                'DocuMate recipient script (' + type + ') failed for email template ' +
+                emailTemplate.getUniqueValue() +
+                ': ' +
+                ex.toString()
+            );
+
+            this.addRecipientError(type, ex.toString());
+
+            return [];
+        }
+    },
+
+    addRecipientError: function(type, message) {
+        if (!this.recipientErrors) {
+            this.recipientErrors = [];
+        }
+
+        this.recipientErrors.push(type + ': ' + message);
+    },
+
+    /*
+     * Convert a script result into a unique list of email addresses.
+     * Accepts an array or a string (separated by comma, semicolon or new line).
+     * Each item can be an email address, a sys_user sys_id or a sys_user_group sys_id.
+     */
+    normalizeRecipients: function(value) {
+        var tokens = [];
+        this.collectRecipientTokens(value, tokens);
+
+        var emails = [];
+
+        for (var i = 0; i < tokens.length; i++) {
+            var token = tokens[i];
+
+            if (/^[0-9a-f]{32}$/i.test(token)) {
+                emails = emails.concat(this.getUserEmails(token));
+                emails = emails.concat(this.getGroupEmails(token));
+            } else if (this.isValidEmailValue(token)) {
+                emails.push(token);
+            }
+        }
+
+        return this.uniqueEmails(emails);
+    },
+
+    collectRecipientTokens: function(value, tokens) {
+        if (value === null || value === undefined) {
+            return;
+        }
+
+        if (Object.prototype.toString.call(value) === '[object Array]') {
+            for (var i = 0; i < value.length; i++) {
+                this.collectRecipientTokens(value[i], tokens);
+            }
+
+            return;
+        }
+
+        var parts = value.toString().split(/[,;\n]/);
+
+        for (var j = 0; j < parts.length; j++) {
+            var part = parts[j].trim();
+
+            if (this.isValidEmailValue(part)) {
+                tokens.push(part);
+            }
+        }
+    },
+
+    /*
+     * Get emails from active sys_user records.
+     * Works with both Reference and List fields.
+     */
+    getUserEmails: function(userIds) {
+        var emails = [];
+
+        if (!userIds) {
+            return emails;
+        }
+
+        var user = new GlideRecord('sys_user');
+        user.addQuery('sys_id', 'IN', userIds);
+        user.addQuery('active', true);
+        user.query();
+
+        while (user.next()) {
+            var address = user.getValue('email');
+
+            if (this.isValidEmailValue(address)) {
+                emails.push(address);
+            }
+        }
+
+        return emails;
+    },
+
+    /*
+     * Get group email and active group member emails.
+     */
+    getGroupEmails: function(groupIds) {
+        var emails = [];
+
+        if (!groupIds) {
+            return emails;
+        }
+
+        var group = new GlideRecord('sys_user_group');
+        group.addQuery('sys_id', 'IN', groupIds);
+        group.query();
+
+        while (group.next()) {
+            var groupEmail = group.getValue('email');
+
+            if (this.isValidEmailValue(groupEmail)) {
+                emails.push(groupEmail);
+            }
+
+            var member = new GlideRecord('sys_user_grmember');
+            member.addQuery('group', group.getUniqueValue());
+            member.addQuery('user.active', true);
+            member.query();
+
+            while (member.next()) {
+                var address = member.user.email + '';
+
+                if (this.isValidEmailValue(address)) {
+                    emails.push(address);
+                }
+            }
+        }
+
+        return emails;
+    },
+
+    /*
+     * Other recipients as comma-separated emails.
+     */
+    getOtherEmails: function(value) {
+        var emails = [];
+
+        if (!value) {
+            return emails;
+        }
+
+        var parts = value.split(',');
+
+        for (var i = 0; i < parts.length; i++) {
+            var email = parts[i].trim();
+
+            if (this.isValidEmailValue(email)) {
+                emails.push(email);
+            }
+        }
+
+        return emails;
+    },
+
+    uniqueEmails: function(list) {
+        var result = [];
+        var found = {};
+
+        for (var i = 0; i < list.length; i++) {
+            var email = (list[i] || '').toString().trim();
+
+            if (!email) {
+                continue;
+            }
+
+            var key = email.toLowerCase();
+
+            if (!found[key]) {
+                found[key] = true;
+                result.push(email);
+            }
+        }
+
+        return result;
+    },
+
+    removeAddresses: function(sourceList, removeList) {
+        var result = [];
+        var remove = {};
+
+        for (var i = 0; i < removeList.length; i++) {
+            remove[(removeList[i] || '').toString().trim().toLowerCase()] = true;
+        }
+
+        for (var j = 0; j < sourceList.length; j++) {
+            var email = (sourceList[j] || '').toString().trim();
+            var key = email.toLowerCase();
+
+            if (email && !remove[key]) {
+                result.push(email);
+            }
+        }
+
+        return this.uniqueEmails(result);
+    },
+
+    isValidEmailValue: function(value) {
+        if (value === null || value === undefined) {
+            return false;
+        }
+
+        value = value.toString().trim();
+
+        return value !== '' && value !== 'undefined' && value !== 'null';
+    },
+
+    truncate: function(value, maxLength) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+
+        value = value.toString();
+
+        if (!maxLength || value.length <= maxLength) {
+            return value;
+        }
+
+        return value.substring(0, maxLength) + '\n...[truncated]';
+    },
+
+    decodeHTML: function(value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+
+        value = value.toString();
+
+        return value
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#034;/g, '"')
+            .replace(/&#34;/g, '"')
+            .replace(/&#039;/g, "'")
+            .replace(/&#39;/g, "'")
+            .replace(/&apos;/g, "'")
+            .replace(/&amp;/g, '&');
+    },
+
+    escapeHTML: function(value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+
+        value = value.toString();
+
+        return value
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    },
+
+    isTrue: function(value) {
+        return value == true || value == 'true' || value == '1';
+    },
+
+    type: 'emailUtils'
+};]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-16 02:38:56</sys_created_on>
+        <sys_id>315457cec3e8135076cbbecdd401319d</sys_id>
+        <sys_mod_count>14</sys_mod_count>
+        <sys_name>emailUtils</sys_name>
+        <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
+        <sys_update_name>sys_script_include_315457cec3e8135076cbbecdd401319d</sys_update_name>
+        <sys_updated_by>ai.reader</sys_updated_by>
+        <sys_updated_on>2026-11-23 09:00:07</sys_updated_on>
+    </sys_script_include>
+</record_update>

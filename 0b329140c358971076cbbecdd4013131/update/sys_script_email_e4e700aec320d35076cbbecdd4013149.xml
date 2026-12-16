@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_email">
+    <sys_script_email action="INSERT_OR_UPDATE">
+        <name>x_2162040_documate_set_email_properties</name>
+        <new_lines_to_html>false</new_lines_to_html>
+        <script><![CDATA[(function runMailScript(current, template, email, email_action, event) {
+    var payload = {};
+
+    try {
+        payload = JSON.parse(event.parm2 || '{}');
+    } catch (ex) {
+        gs.error('DocuMate mail script failed to parse event.parm2: ' + ex.toString());
+        payload = {};
+    }
+
+    payload.subject = payload.subject || 'DocuMate Document';
+    payload.body = payload.body || '';
+
+    payload.to = payload.to || [];
+    payload.cc = payload.cc || [];
+    payload.bcc = payload.bcc || [];
+
+    email.setSubject(payload.subject);
+    template.print(payload.body);
+
+    var i;
+
+    for (i = 0; i < payload.cc.length; i++) {
+        if (payload.cc[i]) {
+            email.addAddress('cc', payload.cc[i], payload.cc[i]);
+        }
+    }
+
+    for (i = 0; i < payload.bcc.length; i++) {
+        if (payload.bcc[i]) {
+            email.addAddress('bcc', payload.bcc[i], payload.bcc[i]);
+        }
+    }
+
+})(current, template, email, email_action, event);]]></script>
+        <sys_class_name>sys_script_email</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-11-17 00:55:37</sys_created_on>
+        <sys_id>e4e700aec320d35076cbbecdd4013149</sys_id>
+        <sys_mod_count>3</sys_mod_count>
+        <sys_name>x_2162040_documate_set_email_properties</sys_name>
+        <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
+        <sys_update_name>sys_script_email_e4e700aec320d35076cbbecdd4013149</sys_update_name>
+        <sys_updated_by>ai.reader</sys_updated_by>
+        <sys_updated_on>2026-11-18 14:30:40</sys_updated_on>
+    </sys_script_email>
+</record_update>
