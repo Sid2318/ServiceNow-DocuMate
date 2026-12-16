@@ -27,10 +27,10 @@ var DM_FIELD = '${jvar_dm_field}';
 var DM_CONTEXT = '${jvar_dm_context}';
 var DM_HTML = '';
 function $id(id){ return document.getElementById(id); }
-function dmHasForm(w){ try { if (w) { if (w.g_form) { return true; } } } catch(e) {} return false; }
+function dmHasForm(w){ try { if (w) { if (w.g_form) { if (w.g_form.getTableName) { return true; } } } } catch(e) {} return false; }
 function dmScan(w, depth){
   if (!w) { return null; }
-  if (dmHasForm(w)) { return w; }
+  if (w !== window) { if (dmHasForm(w)) { return w; } }
   if (depth === 0) { return null; }
   var fr;
   try { fr = w.frames; } catch(e) { fr = null; }
@@ -43,12 +43,12 @@ function dmScan(w, depth){
   return null;
 }
 function dmFindForm(){
-  var direct = [window, window.parent, window.top];
-  for (var i = 0; i !== direct.length; i++) {
-    if (dmHasForm(direct[i])) { return direct[i]; }
-  }
   try { if (window.top.gsft_main) { if (dmHasForm(window.top.gsft_main)) { return window.top.gsft_main; } } } catch(e) {}
-  try { return dmScan(window.top, 4); } catch(e2) { return null; }
+  var direct = [window.parent, window.top];
+  for (var i = 0; i !== direct.length; i++) {
+    if (direct[i] !== window) { if (dmHasForm(direct[i])) { return direct[i]; } }
+  }
+  try { return dmScan(window.top, 5); } catch(e2) { return null; }
 }
 function dmGA(){
   if (typeof GlideAjax !== 'undefined') { return GlideAjax; }
@@ -64,6 +64,16 @@ function dmClose(){
 }
 function showErr(m){ var e=$id('dm_ai_err'); e.innerHTML=m; e.style.display='block'; }
 function setLoading(on){ var b=$id('dm_ai_gen'); b.disabled=on; b.innerHTML = on ? 'Generating…' : 'Generate'; $id('dm_ai_spin').style.display = on ? 'flex' : 'none'; }
+function dmRefreshEditors(w, html){
+  var tm = null;
+  try { tm = w.tinymce ? w.tinymce : w.tinyMCE; } catch(e) {}
+  if (!tm) { return; }
+  if (!tm.editors) { return; }
+  for (var i = 0; i !== tm.editors.length; i++) {
+    var ed = tm.editors[i];
+    if (ed) { try { ed.setContent(html); try { ed.save(); } catch(es){} } catch(e2){} }
+  }
+}
 function doGenerate(){
   var p = $id('dm_ai_prompt').value;
   $id('dm_ai_err').style.display='none';
@@ -97,17 +107,14 @@ function doGenerate(){
 function doApply(){
   try {
     var f = dmFindForm();
-    if (!f) { showErr('Could not locate the form to apply to. Copy the preview HTML manually.'); return; }
-    if (!f.g_form) { showErr('Could not locate the form to apply to. Copy the preview HTML manually.'); return; }
-    f.g_form.setValue(DM_FIELD, DM_HTML);
-    try {
-      if (f.tinymce) { if (f.tinymce.editors) {
-        for (var i = 0; i !== f.tinymce.editors.length; i++) {
-          var ed = f.tinymce.editors[i];
-          if (ed) { if (ed.id) { if (ed.id.indexOf(DM_FIELD) !== -1) { ed.setContent(DM_HTML); } } }
-        }
-      } }
-    } catch(e2) {}
+    if (!f) { showErr('Could not locate the record form. Copy the preview HTML manually.'); return; }
+    if (!f.g_form) { showErr('Could not locate the record form. Copy the preview HTML manually.'); return; }
+    var field = DM_FIELD;
+    if (!field) { field = 'html_template'; }
+    try { if (!f.g_form.getControl(field)) { if (f.g_form.getControl('mail_body')) { field = 'mail_body'; } } } catch(ec) {}
+    f.g_form.setValue(field, DM_HTML);
+    dmRefreshEditors(f, DM_HTML);
+    try { if (f.top) { dmRefreshEditors(f.top, DM_HTML); } } catch(et) {}
   } catch(e) { showErr('Could not set the field: ' + e); return; }
   dmClose();
 }
@@ -128,13 +135,13 @@ dmWire();
         <sys_created_by>ai.reader</sys_created_by>
         <sys_created_on>2026-12-16 06:28:38</sys_created_on>
         <sys_id>f78a62ffc3c99fd076cbbecdd4013181</sys_id>
-        <sys_mod_count>4</sys_mod_count>
+        <sys_mod_count>6</sys_mod_count>
         <sys_name>ai_generate</sys_name>
         <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
         <sys_policy/>
         <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
         <sys_update_name>sys_ui_page_f78a62ffc3c99fd076cbbecdd4013181</sys_update_name>
         <sys_updated_by>ai.reader</sys_updated_by>
-        <sys_updated_on>2026-12-16 08:09:03</sys_updated_on>
+        <sys_updated_on>2026-12-16 08:25:57</sys_updated_on>
     </sys_ui_page>
 </record_update>
