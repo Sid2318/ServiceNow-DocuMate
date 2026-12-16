@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_ui_page">
+    <sys_ui_page action="INSERT_OR_UPDATE">
+        <category>general</category>
+        <client_script/>
+        <description>DocuMate: AI HTML generation modal (opened via GlideModal from Generate with AI UI actions).</description>
+        <direct>false</direct>
+        <endpoint>x_2162040_documate_ai_generate.do</endpoint>
+        <html><![CDATA[<?xml version="1.0" encoding="utf-8" ?>
+<j:jelly trim="false" xmlns:j="jelly:core" xmlns:g="glide">
+  <g:evaluate var="jvar_dm_field" expression="RP.getWindowProperties().get('dm_field')" />
+  <g:evaluate var="jvar_dm_context" expression="RP.getWindowProperties().get('dm_context')" />
+  <style>
+    .dm-ai-loader{width:18px;height:18px;border:3px solid #cfd3d6;border-top-color:#0f66c2;border-radius:50%;display:inline-block;animation:dmaispin .8s linear infinite;flex:0 0 auto;}
+    @keyframes dmaispin{to{transform:rotate(360deg);}}
+  </style>
+  <div style="padding:6px 4px;font-family:inherit;font-size:13px;min-width:620px;">
+    <label style="font-weight:600;display:block;margin-bottom:6px;">Describe the content you want the AI to create</label>
+    <textarea id="dm_ai_prompt" rows="4" style="width:100%;box-sizing:border-box;padding:8px;font-family:inherit;font-size:13px;" placeholder="e.g. An incident summary with a title, the short description, caller, priority and a notes section"></textarea>
+    <div style="text-align:right;margin-top:12px;"><button type="button" id="dm_ai_gen" class="btn btn-primary">Generate</button></div>
+    <div id="dm_ai_spin" style="display:none;align-items:center;gap:10px;margin-top:14px;color:#444;"><span class="dm-ai-loader"></span><span>Generating &#8230; this can take a few seconds.</span></div>
+    <div id="dm_ai_err" style="display:none;color:#b00020;margin-top:12px;white-space:pre-wrap;"></div>
+    <div id="dm_ai_pwrap" style="display:none;margin-top:14px;"><label style="font-weight:600;display:block;">Preview</label><div id="dm_ai_prev" style="border:1px solid #ccced1;border-radius:4px;padding:12px;margin-top:6px;max-height:300px;overflow:auto;background:#fff;"></div></div>
+    <div style="text-align:right;padding-top:12px;border-top:1px solid #e3e5e7;margin-top:16px;"><button type="button" id="dm_ai_cancel" class="btn btn-default">Cancel</button> <button type="button" id="dm_ai_apply" class="btn btn-primary" disabled="disabled">Apply to field</button></div>
+  </div>
+  <script>
+var DM_FIELD = '${jvar_dm_field}';
+var DM_CONTEXT = '${jvar_dm_context}';
+var DM_HTML = '';
+function $id(id){ return document.getElementById(id); }
+function dmHasForm(w){ try { if (w) { if (w.g_form) { return true; } } } catch(e) {} return false; }
+function dmScan(w, depth){
+  if (!w) { return null; }
+  if (dmHasForm(w)) { return w; }
+  if (depth === 0) { return null; }
+  var fr;
+  try { fr = w.frames; } catch(e) { fr = null; }
+  if (fr) {
+    for (var i = 0; i !== fr.length; i++) {
+      var r = dmScan(fr[i], depth - 1);
+      if (r) { return r; }
+    }
+  }
+  return null;
+}
+function dmFindForm(){
+  var direct = [window, window.parent, window.top];
+  for (var i = 0; i !== direct.length; i++) {
+    if (dmHasForm(direct[i])) { return direct[i]; }
+  }
+  try { if (window.top.gsft_main) { if (dmHasForm(window.top.gsft_main)) { return window.top.gsft_main; } } } catch(e) {}
+  try { return dmScan(window.top, 4); } catch(e2) { return null; }
+}
+function dmGA(){
+  if (typeof GlideAjax !== 'undefined') { return GlideAjax; }
+  var f = dmFindForm();
+  if (f) { if (f.GlideAjax) { return f.GlideAjax; } }
+  return null;
+}
+function dmClose(){
+  try { GlideModal.get().destroy(); return; } catch(e){}
+  try { window.parent.GlideModal.get().destroy(); return; } catch(e2){}
+  var f = dmFindForm();
+  if (f) { if (f.GlideModal) { try { f.GlideModal.get().destroy(); } catch(e3){} } }
+}
+function showErr(m){ var e=$id('dm_ai_err'); e.innerHTML=m; e.style.display='block'; }
+function setLoading(on){ var b=$id('dm_ai_gen'); b.disabled=on; b.innerHTML = on ? 'Generating…' : 'Generate'; $id('dm_ai_spin').style.display = on ? 'flex' : 'none'; }
+function doGenerate(){
+  var p = $id('dm_ai_prompt').value;
+  $id('dm_ai_err').style.display='none';
+  if (!p) { showErr('Please describe what you want before generating.'); return; }
+  if (!p.trim()) { showErr('Please describe what you want before generating.'); return; }
+  var GA = dmGA();
+  if (!GA) { showErr('GlideAjax is not available in this context.'); return; }
+  $id('dm_ai_pwrap').style.display='none'; $id('dm_ai_apply').disabled=true; setLoading(true);
+  var ga = new GA('x_2162040_documate.llmClient');
+  ga.addParam('sysparm_name','ajaxGenerate');
+  ga.addParam('sysparm_prompt', p);
+  ga.addParam('sysparm_context', DM_CONTEXT);
+  ga.getXMLAnswer(function(ans){
+    setLoading(false);
+    var res;
+    try { res = JSON.parse(ans); } catch(e) { showErr('Unexpected response from the server.'); return; }
+    var ok = false;
+    if (res) { if (res.success) { ok = true; } }
+    if (!ok) {
+      var msg = 'Generation failed.';
+      if (res) { if (res.error) { msg = res.error; } }
+      if (res) { if (res.detail) { msg = msg + '\n\n' + res.detail; } }
+      showErr(msg); return;
+    }
+    DM_HTML = res.html;
+    $id('dm_ai_prev').innerHTML = res.html;
+    $id('dm_ai_pwrap').style.display='block';
+    $id('dm_ai_apply').disabled=false;
+  });
+}
+function doApply(){
+  try {
+    var f = dmFindForm();
+    if (!f) { showErr('Could not locate the form to apply to. Copy the preview HTML manually.'); return; }
+    if (!f.g_form) { showErr('Could not locate the form to apply to. Copy the preview HTML manually.'); return; }
+    f.g_form.setValue(DM_FIELD, DM_HTML);
+    try {
+      if (f.tinymce) { if (f.tinymce.editors) {
+        for (var i = 0; i !== f.tinymce.editors.length; i++) {
+          var ed = f.tinymce.editors[i];
+          if (ed) { if (ed.id) { if (ed.id.indexOf(DM_FIELD) !== -1) { ed.setContent(DM_HTML); } } }
+        }
+      } }
+    } catch(e2) {}
+  } catch(e) { showErr('Could not set the field: ' + e); return; }
+  dmClose();
+}
+function dmWire(){
+  var g = $id('dm_ai_gen');
+  if (!g) { setTimeout(dmWire, 50); return; }
+  g.onclick = doGenerate;
+  $id('dm_ai_apply').onclick = doApply;
+  $id('dm_ai_cancel').onclick = dmClose;
+}
+dmWire();
+  </script>
+</j:jelly>
+]]></html>
+        <name>ai_generate</name>
+        <processing_script/>
+        <sys_class_name>sys_ui_page</sys_class_name>
+        <sys_created_by>ai.reader</sys_created_by>
+        <sys_created_on>2026-12-16 06:28:38</sys_created_on>
+        <sys_id>f78a62ffc3c99fd076cbbecdd4013181</sys_id>
+        <sys_mod_count>4</sys_mod_count>
+        <sys_name>ai_generate</sys_name>
+        <sys_package display_value="DocuMate" source="x_2162040_documate">0b329140c358971076cbbecdd4013131</sys_package>
+        <sys_policy/>
+        <sys_scope display_value="DocuMate">0b329140c358971076cbbecdd4013131</sys_scope>
+        <sys_update_name>sys_ui_page_f78a62ffc3c99fd076cbbecdd4013181</sys_update_name>
+        <sys_updated_by>ai.reader</sys_updated_by>
+        <sys_updated_on>2026-12-16 08:09:03</sys_updated_on>
+    </sys_ui_page>
+</record_update>
